@@ -1,16 +1,13 @@
-FROM ubuntu:latest AS build
-
-RUN apt-get update
-RUN apt-get install openjdk-17-jdk -y
+# Estágio 1: Build da aplicação
+FROM eclipse-temurin:17-jdk-jammy AS build
+WORKDIR /app
 COPY . .
+RUN chmod +x mvnw
+RUN ./mvnw clean package -DskipTests
 
-RUN apt-get install maven -y
-RUN mvn clean install 
-
-FROM openjdk:17-jdk-slim
-
+# Estágio 2: Execução (imagem mais leve usando JRE)
+FROM eclipse-temurin:17-jre-jammy
+WORKDIR /app
+COPY --from=build /app/target/*.jar app.jar
 EXPOSE 8080
-
-COPY --from=build /target/deploy_render-1.0.0.jar app.jar
-
-ENTRYPOINT [ "java", "-jar", "app.jar" ]
+ENTRYPOINT ["java", "-jar", "app.jar"]
