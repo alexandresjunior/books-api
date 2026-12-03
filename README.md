@@ -65,6 +65,34 @@ O [application.properties](src/main/resources/application.properties) não cont�
 
 O Hibernate está com `ddl-auto=update`, então a tabela `books` é criada automaticamente na primeira execução.
 
+## Dockerfile explicado
+
+O [Dockerfile](Dockerfile) usa **multi-stage build**: um estágio compila o projeto e outro executa apenas o resultado, gerando uma imagem final menor.
+
+### Estágio 1: build da aplicação
+
+| Linha | O que faz |
+| --- | --- |
+| `# Estágio 1: Build da aplicação` | Comentário; não tem efeito no build. |
+| `FROM eclipse-temurin:17-jdk-jammy AS build` | Usa como base a imagem com o **JDK 17** (compilador incluso) sobre Ubuntu 22.04 (*jammy*) e nomeia este estágio como `build`, para ser referenciado depois. |
+| `WORKDIR /app` | Define `/app` como diretório de trabalho; ele é criado se não existir, e os comandos seguintes rodam nele. |
+| `COPY . .` | Copia todo o conteúdo do projeto (pasta atual do host) para `/app` dentro da imagem. |
+| `RUN chmod +x mvnw` | Dá permissão de execução ao Maven Wrapper, que pode perder o bit de execução ao ser versionado no Windows. |
+| `RUN ./mvnw clean package -DskipTests` | Limpa builds anteriores (`clean`), compila e empacota o projeto em um `.jar` em `target/` (`package`), pulando os testes (`-DskipTests`) para acelerar o deploy. |
+
+### Estágio 2: execução
+
+| Linha | O que faz |
+| --- | --- |
+| `# Estágio 2: Execução (imagem mais leve usando JRE)` | Comentário; não tem efeito no build. |
+| `FROM eclipse-temurin:17-jre-jammy` | Inicia uma nova imagem, agora só com o **JRE 17** (sem compilador nem Maven), que é bem menor. Tudo do estágio anterior é descartado, exceto o que for copiado explicitamente. |
+| `WORKDIR /app` | Define `/app` como diretório de trabalho da imagem final. |
+| `COPY --from=build /app/target/*.jar app.jar` | Copia do estágio `build` apenas o `.jar` gerado e o renomeia para `app.jar`. |
+| `EXPOSE 8080` | Documenta que a aplicação escuta na porta 8080 (porta padrão do Spring Boot). Não publica a porta por si só; o Render detecta a porta automaticamente. |
+| `ENTRYPOINT ["java", "-jar", "app.jar"]` | Comando executado ao iniciar o contêiner: roda a aplicação com `java -jar app.jar`. A forma em lista (*exec form*) faz o Java ser o processo principal e receber sinais de parada corretamente. |
+
+As variáveis `DATABASE_URL`, `DATABASE_USERNAME` e `DATABASE_PASSWORD` não são definidas no Dockerfile: o Render as injeta como variáveis de ambiente quando o contêiner inicia.
+
 ## Executando localmente
 
 Pré-requisitos: JDK 17 e um PostgreSQL acessível.
@@ -115,6 +143,24 @@ git push -u origin main
 
 > **Importante:** o Render exibe a URL no formato `postgres://usuario:senha@host:porta/banco`, mas o driver JDBC exige o formato `jdbc:postgresql://host:porta/banco`, com usuário e senha em variáveis separadas.
 
+#### Como converter a URL do Render para o valor de `DATABASE_URL`
+
+Para montar o valor de `DATABASE_URL`:
+
+1. **Remova o usuário e a senha** da URL (tudo entre `postgres://` e o `@`).
+2. **Adicione o prefixo `jdbc:`** e use o esquema `postgresql://`.
+3. **Inclua a porta `:5432`** entre o hostname e o nome do banco.
+
+| Etapa | Valor |
+| --- | --- |
+| URL exibida pelo Render | `postgres://usuario:senha@dpg-dc8mn82jnfac73ebdn20-a/books_f1n1` |
+| Sem usuário e senha | `postgres://dpg-dc8mn82jnfac73ebdn20-a/books_f1n1` |
+| Valor final de `DATABASE_URL` | `jdbc:postgresql://dpg-dc8mn82jnfac73ebdn20-a:5432/books_f1n1` |
+
+> **Nota:** como o Web Service e o banco estão na mesma região do Render, o hostname interno (`dpg-dc8mn82jnfac73ebdn20-a`) funciona diretamente. Se o banco estiver em outra região ou conta, utilize a **External Database URL**, com o domínio completo `.render.com` (ex.: `dpg-dc8mn82jnfac73ebdn20-a.<regiao>-postgres.render.com`).
+
+O usuário e a senha removidos da URL devem ser informados nas variáveis `DATABASE_USERNAME` e `DATABASE_PASSWORD`.
+
 ### 3. Criar o Web Service
 
 1. Clique em **New +** → **Web Service**.
@@ -132,11 +178,11 @@ Em **Environment Variables**, adicione:
 
 | Chave | Valor |
 | --- | --- |
-| `DATABASE_URL` | `jdbc:postgresql://<hostname>:5432/<database>` |
+| `DATABASE_URL` | `jdbc:postgresql://dpg-dc8mn82jnfac73ebdn20-a:5432/books_f1n1` (sem usuário e senha, com `jdbc:` e porta `:5432`) |
 | `DATABASE_USERNAME` | usuário do banco |
 | `DATABASE_PASSWORD` | senha do banco |
 
-Prefira o **hostname interno** do banco (disponível na aba *Connections*), pois ele só é acessível por serviços na mesma região e conta, o que é mais rápido e seguro. Se usar o hostname externo, acrescente `?sslmode=require` à URL.
+Prefira o **hostname interno** do banco (disponível na aba *Connections*), pois ele só é acessível por serviços na mesma região e conta, o que é mais rápido e seguro. Se o banco estiver em outra região ou conta, use a **External Database URL** com o domínio completo `.render.com` e acrescente `?sslmode=require` à URL.
 
 ### 5. Fazer o deploy
 
